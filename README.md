@@ -62,11 +62,16 @@ Focus remains the same:
 ---
 ## 📸 Screenshots
 
-![EN](https://raw.githubusercontent.com/tglagcs/OYO/refs/heads/main/imgs/EN_3.0.png)  
-_UI Screenshot (EN ver. — 3.0 settings panel)_
-
-![RU](https://raw.githubusercontent.com/tglagcs/OYO/refs/heads/main/imgs/RU_3.0.png)  
-_UI Screenshot (RU ver. — 3.0 settings panel)_
+<table>
+  <tr>
+    <td width="25%"><img src="https://raw.githubusercontent.com/tglagcs/OYO/refs/heads/main/imgs/EN_3.0.png" alt="EN"></td>
+    <td width="25%"><img src="https://raw.githubusercontent.com/tglagcs/OYO/refs/heads/main/imgs/RU_3.0.png" alt="RU"></td>
+  </tr>
+  <tr>
+    <td width="25%" align="center">UI Screenshot (EN)</td>
+    <td width="25%" align="center">UI Screenshot (RU)</td>
+  </tr>
+</table>
 
 ---
 ## 🖥️ Browser Support
