@@ -24,119 +24,6 @@
 - Fewer frame drops on low-end or overloaded systems
 - Overall snappier and more predictable UI behavior
 
-### throttleTimers:
-⏱️ Intercepts `setTimeout` and `setInterval` to throttle overly frequent timers  
-🧠 Enforces minimum delays for background/low-value tasks to reduce CPU wakeups  
-🧹 Tracks active timers in a `Map` to allow clean cancellation and avoid leaks  
-♻️ Preserves original behavior for short or non-standard calls  
-🕵️ Masks the patch by keeping original `.toString()` outputs (anti-detection)
-
-🔧 How it works:
-- Saves original:
-    - `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`
-- Wraps timers with a scheduler that:
-    - Ignores non-function callbacks or weird delays
-    - Enforces minimum delays:
-        - `setTimeout`: min ~200ms, hard min ~1000ms
-        - `setInterval`: min ~1000ms, hard min ~2000ms
-    - Tracks last execution time using `performance.now()`
-    - Skips executions if called too early
-- Stores each task in a `Map`:
-    - Allows proper cancellation
-    - Prevents zombie timers from running
-- Replaces `clearTimeout / clearInterval`:
-    - Marks tasks as cancelled
-    - Removes them from the map
-- Restores native-looking `.toString()` to avoid breaking sites that inspect functions
-
-🚀 Result:
-- Drastically fewer timer wakeups in background and idle states
-- Lower CPU usage on heavy pages (like YouTube SPA)
-- Less battery drain on laptops
-- Fewer micro-stutters caused by timer spam
-- More stable performance during scrolling and navigation
-
-### lazyLoadImages:
-🖼️ Replaces native image lazy-loading with a controlled IntersectionObserver-based loader  
-👀 Watches images with `data-src` and loads them only when they approach the viewport  
-🧠 Prevents duplicate observers using a per-image flag (`__ytOptimizerObserved`)  
-♻️ Uses a single shared `IntersectionObserver` for all images to reduce overhead  
-🧬 Uses `MutationObserver` to automatically catch images added dynamically (infinite scroll, SPA navigation)
-
-🔧 How it works:
-- Creates one `IntersectionObserver` with a preload margin (`rootMargin: 200px`)
-- When an image becomes visible:
-    - Moves `data-src` → `src`
-    - Removes `data-src`
-    - Stops observing that image
-- On init:
-    - Scans all existing `img[data-src]`
-    - Starts observing them
-- Then:
-    - Watches DOM mutations
-    - Automatically attaches observer to newly added images
-    
-🚀 Result:
-- Images load only when actually needed
-- Less network + decode work offscreen
-- Faster initial page load
-- Smoother scrolling on heavy pages (like YouTube feeds)
-- Lower memory and CPU spikes during navigation and infinite scroll
-
-### memoryLeakFix:
-🔧 Intercepts the internal YouTube Polymer `usePatchedLifecycles` flag  
-🧹 Disables lifecycles for a set of utility and “garbage” components  
-♻️ Uses `WeakMap` to store per-element state without blocking garbage collection  
-🖼️ Hooks into `yt-img-shadow` to override thumbnail handling  
-⚡ Manually injects the best available thumbnail and bypasses native update logic
-
-🔧 How it works:
-- Overrides `Element.prototype.usePatchedLifecycles` with custom getter/setter
-- Stores per-element control flags in a `WeakMap`
-- For selected YouTube components:
-    - Forces lifecycles off to prevent redundant updates and leaks
-- For detached or invalid DOM nodes:
-    - Automatically disables lifecycle handling
-- For `yt-img-shadow` (when `optimizeThumbnails` is enabled):
-    - Reads internal Polymer data
-    - Picks the highest-resolution thumbnail
-    - Schedules a microtask to force `img.src` to the optimal URL
-    - Disables native lifecycle updates for that component
-    
-🚀 Result:
-- Fewer memory leaks
-- Fewer unnecessary component re-creations
-- Less CPU work during scrolling and navigation
-- More stable and predictable RAM consumption
-- Smoother behavior on heavy YouTube pages
-
-### optimizeThumbnails:
-🖼️ Intercepts YouTube’s `yt-img-shadow` component responsible for thumbnail rendering  
-🧠 Bypasses native Polymer update lifecycle for thumbnails to avoid redundant re-renders  
-🎯 Selects the best available thumbnail (highest resolution) from the provided list  
-⚡ Manually forces the `<img>` element to use the optimal URL  
-🧹 Prevents repeated internal updates by disabling component lifecycle handling
-
-🔧 How it works:
-- Triggers only when:
-    - The component is being enabled (`nv` is truthy)
-    - `CONFIG.optimizeThumbnails` is turned on
-- Accesses the internal Polymer instance (`insp(this)`)
-- Reads available thumbnails from `__data.thumbnail.thumbnails`
-- Picks the largest one via `getThumbnail()`
-- If a valid URL is found:
-    - Sets `control = true` → disables native lifecycle logic for this component
-    - Schedules a microtask via `Promise.resolve().then(...)` to:
-        - Re-check the thumbnail list (in case it updated)
-        - Force `cnt.$.img.src` to the best URL
-        
-🚀 Result:
-- Always displays the highest-quality available thumbnail
-- Fewer internal Polymer updates and reflows
-- Less CPU work caused by thumbnail churn during scrolling
-- More stable memory usage for image components
-- Faster and more predictable thumbnail loading behavior
-
 # 🎨 Appearance & Layout
 
 ### simplifyUI:
@@ -213,90 +100,36 @@
 - Cleaner, flatter, and more performance-oriented UI look
 
 ### disableNotifications:
-🔕 Hides the YouTube notifications button from the top bar  
-🧹 Cleans notification counters from the browser tab title  
-🧠 Prevents YouTube from injecting “(N)” unread counts into `document.title`  
-🛡️ Hooks into `Document.prototype.title` while preserving native behavior  
-⚡ Avoids repeated patching with a one-time guard flag
+🔕 Hides the notifications button and the unread counter in the tab title
 
 🔧 How it works:
-- When `CONFIG.disableNotifications` is enabled:
-    - Injects CSS to hide:
-        - `ytd-notification-topbar-button-renderer` in the masthead
-    - Patches `Document.prototype.title`:
-        - Wraps the original getter and setter
-        - On `set`, removes leading `"(number) "` patterns (e.g. `(3) YouTube` → `YouTube`)
-        - Forwards the cleaned title to the original setter
-- Uses `__ytTitlePatched` flag to ensure the hook is applied only once
-- Keeps original getter/setter behavior intact, only sanitizes the value
-
-🚀 Result:
-- No notification bell in the UI
-- No unread counter spam in the tab title
-- Cleaner browser tabs
-- Fewer distracting visual signals
-- Slightly less DOM/UI churn related to notification updates
+- Hides `ytd-notification-topbar-button-renderer` with CSS
+- Wraps the `Document.prototype.title` setter and strips a leading `(N)` or `(N+)`
 
 # 🚫 Content Blocking
 
-### removeAds: 
-🚫 Hides YouTube ads, promos, and sponsored UI blocks across desktop and mobile layouts  
-🧹 Removes ad slots, merch shelves, banners, in-feed ads, and engagement ad panels  
-📵 Filters out Shorts shelves and rich promo sections via a shared base selector list  
-🧱 Cleans up layout spacing after ad blocks are removed  
-🖌️ Applies all changes purely via CSS (no network or JS request blocking)
+### removeAds:
+🚫 Hides ad blocks on pages: masthead ads, in-feed ads, ad slots, ad panels, player overlay banners
 
 🔧 How it works:
-- Defines a base list of selectors (`BASE_HIDE_SELECTORS`) for:
-    - Shorts shelves
-    - Rich shelves/sections
-    - Secondary results blocks
-    - Promo grids and mobile shelves
-- When `CONFIG.removeAds` is enabled:
-    - Injects layout fix rules:
-        - Removes extra top margin/padding from the main content
-        - Shrinks the masthead container height to reclaim space
-    - Injects a large `display: none` rule set that hides:
-        - Video masthead ads
-        - In-feed ad renderers
-        - Ad slots and overlays
-        - Merch shelves and promo banners
-        - Engagement panel ads
-        - “About this ad” blocks and statement banners
-        - Mobile promoted and sparkles renderers
-        - Plus everything from `BASE_HIDE_SELECTORS`
-- Uses only CSS hiding, so YouTube logic remains untouched
+- CSS only, requests are not blocked
+- Ads inside videos are not blocked. `.ytp-ad-module` and `.video-ads` must stay visible: the player puts the Skip button there
+- Shorts and promo blocks are not touched, they have their own options
 
-🚀 Result:
-- No visible ads or sponsored blocks in the UI
-- Cleaner and more compact layouts
-- Less visual clutter and fewer distractions
-- Slightly less layout/paint work for the browser
-- A more focused, content-first YouTube experience
-
-### removeShorts: 
-🚫 Removes YouTube Shorts from both desktop and mobile UI  
-🧹 Hides Shorts shelves, containers, and navigation entries  
-🧱 Filters out Shorts-related sections from guides, sidebars, and feeds  
-🖌️ Reuses shared base selectors to also remove Shorts-like promo blocks  
-⚙️ Implemented purely via CSS hiding rules
+### removeShorts:
+🚫 Hides Shorts in feeds, search, channel pages and the sidebar
 
 🔧 How it works:
-- When `CONFIG.removeShorts` is enabled:
-    - Injects CSS rules that hide:
-        - Elements marked with `[is-shorts]`
-        - `#shorts-container`
-        - Shorts entry in the main guide
-        - Shorts entry in the mini-guide
-        - Plus everything covered by `BASE_HIDE_SELECTORS` (shelves/sections commonly used for Shorts and promos)
-- Does not touch YouTube’s JS logic or routing — only removes UI visibility
+- CSS only. Shelves are matched by `[is-shorts]` or by `ytm-shorts-lockup-view-model` inside them
+- Regular cards are hidden as a whole when they link to `/shorts/`, so no empty cells are left
+- Sidebar entries have no attributes of their own and are matched by the link inside, using `:has()`
 
-🚀 Result:
-- No Shorts in the feed, sidebars, or navigation
-- Cleaner homepage and watch pages
-- Less distraction and doomscroll bait
-- Slightly simpler DOM on screen
-- A more “long-form video only” YouTube experience
+### redirectShorts:
+🔀 Opens Shorts in the regular player
+
+🔧 How it works:
+- Replaces `/shorts/ID` with `/watch?v=ID` at `document-start` and on `yt-navigate-start` / `yt-navigate-finish`
+- Uses `location.replace`, so the Back button does not return to the Shorts page
 
 ### removeComments: 
 💬 Completely removes the comments section from YouTube watch pages  
@@ -321,26 +154,6 @@
 - Slightly reduced DOM complexity on screen
 - A more focused, content-only viewing experience
 
-### removeTrending: 
-📉 Removes the “Trending” section from YouTube navigation  
-🧹 Hides both the sidebar entry and direct trending links  
-🧱 Prevents the Trending feed from being accessed via the UI  
-🖌️ Implemented purely via CSS hiding rules
-
-🔧 How it works:
-- When `CONFIG.removeTrending` is enabled:
-    - Injects CSS rules that hide:
-        - Any link pointing to `/feed/trending`
-        - The guide entry renderer whose title contains “Trending”
-- Does not block navigation at the routing level — only removes the UI entry points
-
-🚀 Result:
-- No Trending entry in the sidebar or menus
-- Less algorithm-driven distraction
-- Cleaner navigation UI
-- More focus on subscriptions and direct searches
-- A more intentional YouTube browsing experience
-
 ### removeLiveChat: 
 💬 Removes live chat from YouTube live streams and premieres  
 🧹 Hides the live chat frame, containers, and embedded iframe  
@@ -363,79 +176,38 @@
 - Slightly less DOM and iframe overhead
 - A cleaner, more focused live stream layout
 
-### removePromo: 
-🎁 Hides promotional sections in YouTube’s sidebar and feed  
-🧹 Removes links to Courses, Podcasts, Premium, YouTube Music, and merch shelves  
-🧱 Cleans up the guide/sidebar from promo-heavy elements  
-🖌️ Uses CSS to toggle visibility based on `CONFIG.removePromo`
+### removePromo:
+🎁 Hides Premium, YouTube Music, YouTube Kids, Labs, Courses and Podcasts links, the sidebar footer, merch shelves and promo banners
 
 🔧 How it works:
-- Injects CSS rules that conditionally hide or show:
-    - Guide entries linking to `/feed/courses_destination` and `/podcasts`
-    - Premium and YouTube Music entries
-    - The guide footer
-    - Merch shelf renderers (`ytd-merch-shelf-renderer`)
-- When `CONFIG.removePromo` is `true`, all targeted elements are set to `display: none !important`
-- When `false`, visibility is restored to their default layout (`block` or `flex` as appropriate)
-- Purely CSS-based, does not interfere with YouTube’s internal logic
-
-🚀 Result:
-- Less promo clutter in the sidebar and homepage
-- Cleaner, more focused navigation
-- Fewer distractions from subscriptions and core content
-- Reduced DOM complexity for UI-heavy pages
-- A more “ad-free / distraction-free” YouTube experience
+- CSS only. Sidebar entries are matched by the link inside, using `:has()`, mostly by address, so it does not depend on the interface language
 
 # 🎬 Player
 
-### disableAutoplay: 
-⏹️ Disables autoplay for channel trailer videos on YouTube channels  
-🧹 Prevents unwanted playback of introductory/trailer videos  
-🧱 Targets only `ytd-channel-video-player-renderer` to avoid affecting regular video playback  
-🖌️ Uses an event listener hook to pause trailers immediately when they start
+### disableAutoplay:
+⏹️ Turns off autoplay of the next video and of channel trailers
 
 🔧 How it works:
-- When `CONFIG.disableAutoplay` is enabled:
-    - Adds a `play` event listener on the `document` (capturing phase)
-    - Checks if the `event.target` is an `HTMLVideoElement`
-    - If the video is inside a `ytd-channel-video-player-renderer` (channel trailer):
-        - Sets `video.autoplay = false`
-        - Pauses the video immediately
-- Uses `__trailerAutoplayHooked` to ensure the hook is applied only once
+- After each navigation checks the player's autoplay toggle every 500 ms, 20 times once the toggle exists, and switches it off
+- If you switch autoplay back on yourself, the script leaves it alone until the next video
+- Channel trailers are paused from a capturing `play` listener
+- No document-wide `MutationObserver`
 
-🚀 Result:
-- Channel trailer videos do not autoplay when opening a channel
-- Avoids unexpected sound/video distractions
-- Reduces unnecessary network and CPU usage
-- Gives the user more control over what plays first on a channel page
-
-### limitVideoQuality: & maxQuality:
-🎚️ Allows limiting the maximum playback quality on YouTube videos  
-🧹 Forces a specific resolution regardless of YouTube’s automatic selection  
-🧱 Integrates with the settings UI: enables/disables the `maxQuality` dropdown based on toggle  
-⚙️ Hooks into the video player via JS to apply the target quality reliably
+### pauseOnLoad:
+⏸️ Keeps a newly opened video paused
 
 🔧 How it works:
-- When `CONFIG.limitVideoQuality` is enabled:
-    - Maps human-readable resolutions (`360p`, `720p`, etc.) to YouTube’s internal quality codes (`medium`, `hd720`, etc.)
-    - Defines a function `tryApplyQuality()` to:
-        - Access the video player (`movie_player` or `.html5-video-player`)
-        - Call `setPlaybackQualityRange` and `setPlaybackQuality` to enforce the target quality
-    - Uses a `MutationObserver` on `document.body`:
-        - Re-applies the quality whenever the DOM changes (e.g., video reloads, player changes)
-    - Listens to the `yt-navigate-finish` event:
-        - Re-applies the quality after SPA navigation
-    - Prevents multiple initializations via `__qualityLimiterInitialized` flag
-- UI integration:
-    - `limitVideoQuality` toggle enables/disables `maxQuality` select
-    - Select options: `360p`, `480p`, `720p (HD)`, `1080p (Full HD)`, `1440p (2K)`, `2160p (4K)`
-    
-🚀 Result:
-- Videos never exceed the selected maximum quality
-- Reduces bandwidth usage for users with slow or limited connections
-- Provides consistent video resolution across SPA navigation
-- Full control over playback quality without relying on YouTube’s auto selection
-- Works seamlessly with the settings UI
+- For 15 seconds after a new video opens, `play` / `playing` events of the main player are answered with `pause()`
+- A real click on the player, Space, K or a media key lifts the protection. Synthetic events are ignored
+
+### limitVideoQuality, minQuality, maxQuality:
+🎚️ Keeps the quality within the chosen range without giving up Auto
+
+🔧 How it works:
+- `setPlaybackQualityRange(min, max)` makes the player pin the top of the range, so it is not called up front
+- The script listens to `onPlaybackQualityChange` and steps in only when the quality leaves the range. It then picks the allowed level that fits the player size
+- If a video has no quality within the range, the closest one is used
+- Out-of-range items in the quality menu are disabled. The observer for this watches only the settings menu
 
 ### disablePlayerGradients: 
 🎨 Removes the top and bottom gradient overlays from the YouTube video player  
@@ -504,6 +276,7 @@
     - Injects CSS rules to hide:
         - `.html5-endscreen` — container for end-screen content
         - `.ytp-endscreen-content` — the actual video suggestions and overlays
+        - `.ytp-fullscreen-grid` after the video ends
 - No changes to video playback logic — only UI visibility is affected
 
 🚀 Result:
@@ -511,3 +284,12 @@
 - Cleaner viewing experience with uninterrupted focus
 - Fewer distractions and accidental clicks on recommended content
 - More control over what appears at the end of videos
+
+# ⚙️ Internals
+
+- Styles are injected at `document-start`, before the first paint
+- Every feature is initialized once and listens to YouTube's navigation events itself, so listeners do not pile up between videos
+- In iframes (embedded players, live chat) features work, but the settings button is not shown
+- The interface is built without `innerHTML`, so no Trusted Types policy is created on the page
+- Stored and imported settings go through `sanitizeConfig()`: unknown keys and invalid values are dropped
+- The script name must not contain the version: script managers identify a script by `@name` + `@namespace`

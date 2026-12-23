@@ -1,48 +1,53 @@
 // ==UserScript==
-// @name         ▶ Open YouTube Optimizer 3.1.1 (RU/EN ver.)
-// @name:ru      ▶ Open YouTube Optimizer 3.1.1 (RU/EN вер.)
-// @version      3.1.1
-// @description  Advanced script to improve YouTube performance and simplify interface (with search, change indicators, color theme switcher, per-option unsaved warning, preview on color change)
-// @description:ru Усовершенствованный скрипт для повышения производительности и упрощения интерфейса YouTube (с поиском, индикаторами изменений, переключателем цветовой темы, предпросмотром цвета, всплывающими подсказками)
-// @author       | github.com/tglagcs | github.com/Diforz |
+// @name         Open YouTube Optimizer
+// @namespace    https://greasyfork.org/users/1561081
+// @version      3.2.0
+// @description  Makes YouTube lighter and cleaner: codec, FPS and quality limits, hidden Shorts, ad blocks and clutter, autoplay control
+// @description:ru Делает YouTube легче и чище: ограничение кодеков, FPS и качества, скрытие Shorts, рекламных блоков и лишнего, контроль автовоспроизведения
+// @author       digital-bombyx (github.com/digital-bombyx), Diforz (github.com/Diforz)
+// @homepageURL  https://github.com/digital-bombyx/OYO
+// @supportURL   https://github.com/digital-bombyx/OYO/issues
+// @updateURL    https://raw.githubusercontent.com/digital-bombyx/OYO/main/OYO.user.js
+// @downloadURL  https://raw.githubusercontent.com/digital-bombyx/OYO/main/OYO.user.js
+// @icon         https://raw.githubusercontent.com/digital-bombyx/OYO/main/imgs/OYO%20ICO.png
 // @match        https://*.youtube.com/*
 // @match        https://*.youtube-nocookie.com/*
+// @exclude      https://studio.youtube.com/*
+// @exclude      https://accounts.youtube.com/*
 // @exclude      /^https?:\/\/\S+\.(txt|png|jpg|jpeg|gif|xml|svg|manifest|log|ini)[^\/]*$/
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
-// @run-at       document-start
 // @grant        unsafeWindow
+// @run-at       document-start
 // @license      MIT
-// @icon         https://raw.githubusercontent.com/tglagcs/OYO/main/imgs/OYO%20ICO.png
-// @namespace    https://greasyfork.org/users/1561081
 // ==/UserScript==
 
 (function () {
     'use strict';
 
-    // For Chromium compatible
-    try {
-        if (window.trustedTypes && window.trustedTypes.createPolicy) {
-            window.trustedTypes.createPolicy('default', {
-                createHTML: (string) => string,
-                createScript: (string) => string,
-                createScriptURL: (string) => string,
-            });
-        }
-    } catch (e) {}
+    if (window.__ytOptimizerProInjected) return;
+    window.__ytOptimizerProInjected = true;
+
+    const VERSION = '3.2.0';
+
+    // With GM_* grants `window` is the script manager's sandbox wrapper, so
+    // anything that has to affect YouTube's own code goes through pageWindow.
+    const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+    // Embedded players and the live chat are iframes: features work there,
+    // but the settings button and menu command belong to the main page only.
+    const IS_TOP_FRAME = window.top === window.self;
 
     // ============================================================================
     // CONFIGURATION
     // ============================================================================
+    const QUALITY_ORDER = ['144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p', '4320p'];
+
     const DEFAULT_CONFIG = {
         // ⚡ Performance
         disableAnimations: false,
-        throttleTimers: false,
-        lazyLoadImages: false,
-        memoryLeakFix: false,
-        optimizeThumbnails: false,
         blockNonH264: false,
         limitFps30: false,
 
@@ -55,8 +60,8 @@
         // 🚫 Content Blocking
         removeAds: false,
         removeShorts: false,
+        redirectShorts: false,
         removeComments: false,
-        removeTrending: false,
         removeLiveChat: false,
         removePromo: false,
 
@@ -73,107 +78,56 @@
 
         // ⚙️ OYO Settings
         showSettingsButton: true,
-        language: 'ru', // 'ru' or 'en'
+        language: /^ru\b/i.test(navigator.language || '') ? 'ru' : 'en',
         accentColor: 'red',
     };
+
+    const ALLOWED_VALUES = {
+        maxQuality: QUALITY_ORDER,
+        minQuality: QUALITY_ORDER,
+        language: ['ru', 'en'],
+        accentColor: ['red', 'blue']
+    };
+
+    // Returns a complete config: unknown keys are dropped, missing or invalid
+    // values fall back to `base`. Used for both stored and imported settings.
+    function sanitizeConfig(raw, base = DEFAULT_CONFIG) {
+        const result = { ...base };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+
+        for (const key of Object.keys(DEFAULT_CONFIG)) {
+            if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+            const value = raw[key];
+            if (typeof value !== typeof DEFAULT_CONFIG[key]) continue;
+            if (ALLOWED_VALUES[key] && !ALLOWED_VALUES[key].includes(value)) continue;
+            result[key] = value;
+        }
+
+        if (QUALITY_ORDER.indexOf(result.minQuality) > QUALITY_ORDER.indexOf(result.maxQuality)) {
+            result.minQuality = result.maxQuality;
+        }
+        return result;
+    }
 
     function loadConfig() {
         try {
             const raw = GM_getValue('ytOptimizerConfig', null);
-
-            if (raw === null || raw === undefined) {
-                return {
-                    ...DEFAULT_CONFIG
-                };
-            }
-
-            let parsed;
-            if (typeof raw === 'string') {
-                parsed = JSON.parse(raw);
-            } else if (typeof raw === 'object') {
-                parsed = raw;
-            } else {
-                return {
-                    ...DEFAULT_CONFIG
-                };
-            }
-
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                return {
-                    ...DEFAULT_CONFIG
-                };
-            }
-
-            return {
-                ...DEFAULT_CONFIG,
-                ...parsed
-            };
+            return sanitizeConfig(typeof raw === 'string' ? JSON.parse(raw) : raw);
         } catch (e) {
-            return {
-                ...DEFAULT_CONFIG
-            };
+            return { ...DEFAULT_CONFIG };
         }
     }
 
     function saveConfig(config) {
         try {
-            if (!config || typeof config !== 'object' || Array.isArray(config)) {
-                return false;
-            }
-
-            const configToSave = {};
-
-            for (const key in DEFAULT_CONFIG) {
-                if (config.hasOwnProperty(key)) {
-                    configToSave[key] = config[key];
-                } else {
-                    configToSave[key] = DEFAULT_CONFIG[key];
-                }
-            }
-
-            const configStr = JSON.stringify(configToSave);
-
-            GM_setValue('ytOptimizerConfig', configStr);
-
+            GM_setValue('ytOptimizerConfig', JSON.stringify(sanitizeConfig(config)));
             return true;
         } catch (e) {
             return false;
         }
     }
 
-    if (window.__ytOptimizerProInjected) return;
-    window.__ytOptimizerProInjected = true;
-
     let CONFIG = loadConfig();
-
-    function validateConfig(config) {
-        const validConfig = {
-            ...DEFAULT_CONFIG
-        };
-        let hasChanges = false;
-
-        Object.keys(DEFAULT_CONFIG)
-            .forEach(key => {
-                if (config.hasOwnProperty(key)) {
-                    const value = config[key];
-                    const defaultValue = DEFAULT_CONFIG[key];
-
-                    if (typeof value === typeof defaultValue) {
-                        validConfig[key] = value;
-                    } else {
-                        hasChanges = true;
-                    }
-                } else {
-                    hasChanges = true;
-                }
-            });
-        if (hasChanges) {
-            saveConfig(validConfig);
-        }
-        return validConfig;
-    }
-
-    CONFIG = validateConfig(CONFIG);
 
     // ============================================================================
     // CODEC & FPS RESTRICTIONS (h264ify style)
@@ -181,107 +135,114 @@
     function applyCodecRestrictions() {
         if (!CONFIG.blockNonH264 && !CONFIG.limitFps30) return;
 
-        const mediaSource = window.MediaSource;
-        if (!mediaSource) return;
-
-        const originalIsTypeSupported = mediaSource.isTypeSupported.bind(mediaSource);
-
-        const DISALLOWED_TYPES_REGEX = /webm|vp8|vp9|av01/i;
+        const DISALLOWED_TYPES_REGEX = /webm|vp0?8|vp0?9|av01/i;
         const FRAME_RATE_REGEX = /framerate=(\d+)/;
 
-        mediaSource.isTypeSupported = (type) => {
-            if (typeof type !== 'string') return false;
+        for (const name of ['MediaSource', 'ManagedMediaSource']) {
+            const mediaSource = pageWindow[name];
+            if (!mediaSource || typeof mediaSource.isTypeSupported !== 'function') continue;
 
-            if (CONFIG.blockNonH264 && DISALLOWED_TYPES_REGEX.test(type)) {
-                return false;
-            }
+            const originalIsTypeSupported = mediaSource.isTypeSupported.bind(mediaSource);
 
-            if (CONFIG.limitFps30) {
-                const frameRateMatch = FRAME_RATE_REGEX.exec(type);
-                if (frameRateMatch && parseInt(frameRateMatch[1], 10) > 30) {
+            mediaSource.isTypeSupported = (type) => {
+                if (typeof type !== 'string') return false;
+
+                if (CONFIG.blockNonH264 && DISALLOWED_TYPES_REGEX.test(type)) {
                     return false;
                 }
-            }
 
-            return originalIsTypeSupported(type);
-        };
+                if (CONFIG.limitFps30) {
+                    const frameRateMatch = FRAME_RATE_REGEX.exec(type);
+                    if (frameRateMatch && parseInt(frameRateMatch[1], 10) > 30) {
+                        return false;
+                    }
+                }
+
+                return originalIsTypeSupported(type);
+            };
+        }
     }
-
-    applyCodecRestrictions();
 
     // ============================================================================
     // CSS INJECTION
     // ============================================================================
+    // At document-start <html> itself may not have been parsed yet.
+    function injectStyle(id, css) {
+        if (!document.documentElement) {
+            new MutationObserver((mutations, observer) => {
+                if (!document.documentElement) return;
+                observer.disconnect();
+                injectStyle(id, css);
+            }).observe(document, { childList: true });
+            return;
+        }
+
+        let style = document.getElementById(id);
+        if (!style) {
+            style = document.createElement('style');
+            style.id = id;
+            (document.head || document.documentElement).appendChild(style);
+        }
+        if (style.textContent !== css) {
+            style.textContent = css;
+        }
+    }
+
     function injectAdvancedCSS() {
-        const BASE_HIDE_SELECTORS = [
-            'ytd-reel-shelf-renderer',
-            'ytd-rich-shelf-renderer',
-            'ytd-rich-section-renderer',
-            'ytm-rich-shelf-renderer',
-            'ytm-search ytm-shelf-renderer',
-            'ytm-reel-shelf-renderer',
-            'ytm-rich-section-renderer',
-            'ytm-pivot-bar-item-renderer:has(> .pivot-shorts)',
-            '.ytGridShelfViewModelHost'
-        ].join(',');
-
-        const hide = (selectors) => `${selectors} { display: none !important; }`;
-
         const rules = [];
+        const hide = (...selectors) => {
+            rules.push(`${selectors.join(',\n')} { display: none !important; }`);
+        };
 
         // ===== ADS =====
+        // Never hide .video-ads / .ytp-ad-module: the player puts the Skip
+        // button there, while the ad itself keeps playing.
         if (CONFIG.removeAds) {
-            rules.push(`
-            #primary.ytd-watch-flexy { margin-top:0 !important; padding-top:0 !important; }
-            #masthead-container { height:10px !important; min-height:10px !important; }
-        `);
-
-            rules.push(hide([
-                'ytd-merch-shelf-renderer',
+            hide(
                 'ytd-action-companion-ad-renderer',
                 'ytd-display-ad-renderer',
                 'ytd-video-masthead-ad-advertiser-info-renderer',
                 'ytd-video-masthead-ad-primary-video-renderer',
                 'ytd-in-feed-ad-layout-renderer',
                 'ytd-ad-slot-renderer',
-                'ytd-statement-banner-renderer',
-                'ytd-banner-promo-renderer-background',
                 'ytd-ads-engagement-panel-content-renderer',
                 'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
-                'ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)',
+                'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
                 '.ytd-video-masthead-ad-v3-renderer',
-                '#player-ads.style-scope.ytd-watch-flexy',
+                '#player-ads',
                 'yt-about-this-ad-renderer',
-                'masthead-ad',
                 'ad-slot-renderer',
-                'yt-mealbar-promo-renderer',
-                'tp-yt-iron-overlay-backdrop',
                 '#masthead-ad',
-                '#expandable-metadata',
-                '#clarify-box',
-                'statement-banner-style-type-compact',
                 'ytm-promoted-sparkles-web-renderer',
-                '.ytp-ad-module',
-                '.video-ads',
-                BASE_HIDE_SELECTORS
-            ].join(',')));
+                '.ytp-ad-overlay-container'
+            );
         }
 
+        // ===== SHORTS =====
         if (CONFIG.removeShorts) {
-            rules.push(hide([
-                '[is-shorts]',
-                '#shorts-container',
-                'ytd-guide-entry-renderer[title="Shorts"]',
-                '.ytd-mini-guide-entry-renderer[href="/shorts/"]',
+            hide(
+                'ytd-reel-shelf-renderer',
+                'ytd-rich-shelf-renderer[is-shorts]',
+                'ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])',
+                'ytd-rich-section-renderer:has(ytm-shorts-lockup-view-model)',
+                '.ytGridShelfViewModelHost:has(ytm-shorts-lockup-view-model)',
+                'ytm-shorts-lockup-view-model',
                 'ytd-reel-item-renderer',
-                'a[href*="/shorts/"]',
-                BASE_HIDE_SELECTORS
-            ].join(',')));
+                '#shorts-container',
+                ...['ytd-video-renderer', 'ytd-rich-item-renderer', 'ytd-grid-video-renderer', 'ytd-compact-video-renderer', 'yt-lockup-view-model']
+                    .map(tag => `${tag}:has(a[href^="/shorts/"])`),
+                'ytd-guide-entry-renderer:has(a[title="Shorts"])',
+                'ytd-mini-guide-entry-renderer:has(a[href="/shorts/"])',
+                'ytd-mini-guide-entry-renderer[aria-label="Shorts"]',
+                'yt-tab-shape[tab-title="Shorts"]',
+                'ytm-reel-shelf-renderer',
+                'ytm-rich-section-renderer:has(ytm-shorts-lockup-view-model)',
+                'ytm-pivot-bar-item-renderer:has(> .pivot-shorts)'
+            );
         }
 
         if (CONFIG.simplifyUI) {
-            rules.push(hide([
-                'ytd-watch-flexy #related',
+            hide(
                 '.ytp-fullscreen-grid-active.html5-video-player.ended-mode .ytp-fullscreen-grid-main-content',
                 '#comment-teaser',
                 'ytd-horizontal-card-list-renderer[modern-chapters][card-list-style=HORIZONTAL_CARD_LIST_STYLE_TYPE_ENGAGEMENT_PANEL_SECTION]',
@@ -294,13 +255,13 @@
                 'ytd-mini-guide-renderer.ytd-app.style-scope',
                 '#buttons > ytd-button-renderer.ytd-masthead.style-scope',
                 '#voice-search-button',
+                '#clarify-box',
                 'img[src*="tia.png"]',
                 '#country-code'
-            ].join(',')));
+            );
 
             rules.push(`
             ytd-video-description-infocards-section-renderer { border-top: 0 !important; }
-            ytd-watch-metadata.ytd-watch-flexy { padding-bottom: 36px !important; }
             ytd-watch-metadata.ytd-watch-flexy { padding-bottom: 36px !important; }
             input.ytSearchboxComponentInput[name="search_query"]::placeholder {
                 color: transparent !important;
@@ -309,31 +270,15 @@
         }
 
         if (CONFIG.removeComments) {
-            rules.push(hide([
-                '#comments',
-                '#comments.style-scope.ytd-watch-flexy',
-                'ytd-comments',
-                'ytd-comment-thread-renderer',
-                '#comment-teaser'
-            ].join(',')));
+            hide('#comments', 'ytd-comments', 'ytd-comment-thread-renderer', '#comment-teaser');
         }
-
-        // ===== PLAYER SKELETONS =====
-        rules.push(hide([
-            '.ytd-ghost-grid-renderer',
-            '.info-skeleton',
-            '.meta-skeleton',
-            '#ghost-cards',
-            '#ghost-comment-section',
-            '#related-skeleton'
-        ].join(',')));
 
         if (CONFIG.disablePlayerGradients) {
             rules.push('.ytp-gradient-top,.ytp-gradient-bottom{height:0!important;padding:0!important;}');
         }
 
         if (CONFIG.disablePlayerWatermarkAndAnnotations) {
-            rules.push(hide('.ytp-watermark,.annotation,.iv-branding,.video-annotations'));
+            hide('.ytp-watermark', '.annotation', '.iv-branding', '.video-annotations');
         }
 
         if (CONFIG.disableBlurEffects) {
@@ -354,49 +299,39 @@
         }
 
         if (CONFIG.disableNotifications) {
-            rules.push(hide('ytd-notification-topbar-button-renderer.ytd-masthead.style-scope'));
+            hide('ytd-notification-topbar-button-renderer');
         }
 
-        // ===== SIDEBAR PROMO =====
-        rules.push(`
-        ytd-guide-entry-renderer > a[href*="/feed/courses_destination"],
-        ytd-guide-entry-renderer > a[href*="/podcasts"],
-        ytd-guide-entry-renderer > a[href*="/feed/podcasts"] {
-            display: ${CONFIG.removePromo ? 'none' : 'block'} !important;
-        }
-        #footer.style-scope.ytd-guide-renderer { display: ${CONFIG.removePromo ? 'none' : 'block'} !important; }
-        ytd-guide-entry-renderer[title*="Premium"] { display: ${CONFIG.removePromo ? 'none' : 'flex'} !important; }
-        ytd-guide-entry-renderer[title*="YouTube Music"] { display: ${CONFIG.removePromo ? 'none' : 'flex'} !important; }
-    `);
-
-        // ===== EXTRA REMOVALS =====
+        // ===== PROMO =====
+        // Guide entries carry no attributes of their own, so match the link inside.
         if (CONFIG.removePromo) {
-            rules.push(hide('ytd-merch-shelf-renderer'));
+            hide(
+                'ytd-merch-shelf-renderer',
+                'ytd-statement-banner-renderer',
+                'yt-mealbar-promo-renderer',
+                ...['a[href^="/premium"]', 'a[title*="Premium"]', 'a[href*="//music.youtube.com"]', 'a[href*="youtubekids.com"]',
+                    'a[href*="/feed/courses_destination"]', 'a[href*="/podcasts"]', 'a[href^="/labs"]']
+                    .map(link => `ytd-guide-entry-renderer:has(${link})`),
+                '#footer.ytd-guide-renderer'
+            );
         }
+
         if (CONFIG.removeInfoAndPlayerCards) {
-            rules.push(hide('ytd-video-description-infocards-section-renderer,.ytp-ce-element,.ytp-cards-teaser'));
+            hide('ytd-video-description-infocards-section-renderer', '.ytp-ce-element', '.ytp-cards-teaser');
         }
         if (CONFIG.removeEndScreen) {
-            rules.push(hide('.html5-endscreen,.ytp-endscreen-content'));
+            hide(
+                '.html5-endscreen',
+                '.ytp-endscreen-content',
+                '.html5-video-player.ended-mode .ytp-fullscreen-grid'
+            );
         }
         if (CONFIG.removeLiveChat) {
-            rules.push(hide('ytd-live-chat-frame,#chat,#live-chat-iframe'));
-        }
-        if (CONFIG.removeTrending) {
-            rules.push(hide('a[href*="/feed/trending"],ytd-guide-entry-renderer[title*="Trending"]'));
+            hide('ytd-live-chat-frame', '#chat', '#live-chat-iframe');
         }
 
-        // ===== INJECT / UPDATE STYLE =====
-        const style = document.getElementById('yt-optimizer-advanced-css') || (() => {
-            const s = document.createElement('style');
-            s.id = 'yt-optimizer-advanced-css';
-            document.head.appendChild(s);
-            return s;
-        })();
-
-        const newCSS = rules.join('\n');
-        if (style.textContent !== newCSS) {
-            style.textContent = newCSS;
+        if (rules.length) {
+            injectStyle('yt-optimizer-advanced-css', rules.join('\n'));
         }
     }
 
@@ -436,203 +371,62 @@
     `;
 
     function disableAnimations() {
-        if (!CONFIG.disableAnimations) {
-            return;
-        }
-
-        let style = document.getElementById('yt-optimizer-animations');
-        if (!style) {
-            style = document.createElement('style');
-            style.id = 'yt-optimizer-animations';
-            document.head.appendChild(style);
-        }
-
-        if (style.textContent !== ANIMATIONS_CSS) {
-            style.textContent = ANIMATIONS_CSS;
+        if (CONFIG.disableAnimations) {
+            injectStyle('yt-optimizer-animations', ANIMATIONS_CSS);
         }
     }
 
     // ============================================================================
-    // SHARED DOM OBSERVER
+    // NAVIGATION HELPERS
     // ============================================================================
-    // Single MutationObserver shared by every feature that needs to react to
-    // DOM changes, instead of each feature creating its own observer on
-    // document.body/documentElement.
-    const sharedObserverCallbacks = new Set();
-    let sharedObserver = null;
-    let sharedObserverStarted = false;
+    // YouTube is a SPA: every feature below is initialized exactly once and
+    // reacts to navigation events itself, so nothing piles up between videos.
+    const isWatchPage = () => location.pathname === '/watch';
 
-    function startSharedObserver() {
-        if (sharedObserverStarted || !document.documentElement) return;
-
-        sharedObserver.observe(document.documentElement, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['aria-checked']
-        });
-        sharedObserverStarted = true;
+    function onNavigate(callback) {
+        document.addEventListener('yt-navigate-finish', callback);
     }
 
-    function registerDomObserver(callback) {
-        sharedObserverCallbacks.add(callback);
-
-        if (!sharedObserver) {
-            sharedObserver = new MutationObserver((mutations) => {
-                for (const cb of sharedObserverCallbacks) {
-                    try {
-                        cb(mutations);
-                    } catch (e) {}
-                }
-            });
+    function onDomReady(callback) {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', callback, { once: true });
+        } else {
+            callback();
         }
+    }
 
-        if (!sharedObserverStarted) {
-            startSharedObserver();
-            if (!sharedObserverStarted) {
-                document.addEventListener('DOMContentLoaded', startSharedObserver, { once: true });
-            }
-        }
+    // ============================================================================
+    // SHORTS REDIRECT
+    // ============================================================================
+    function redirectShorts() {
+        if (!CONFIG.redirectShorts || !IS_TOP_FRAME) return;
 
-        return () => {
-            sharedObserverCallbacks.delete(callback);
+        const redirect = () => {
+            const match = /^\/shorts\/([\w-]{11})/.exec(location.pathname);
+            if (match) location.replace(`/watch?v=${match[1]}`);
         };
-    }
 
-    // ============================================================================
-    // MEMORY LEAK FIX
-    // ============================================================================
-    let __memoryLeakFixApplied = false;
-
-    const _PromiseCtor = (async () => {}).constructor;
-    const ytDOMWM = new WeakMap();
-
-    const insp = (o) => (o && (o.polymerController || o.inst || o)) || 0;
-
-    function getThumbnail(thumbnails) {
-        if (!thumbnails || !thumbnails.length) {
-            return null;
-        }
-
-        let best = null;
-        let bestScore = 0;
-
-        for (let i = 0; i < thumbnails.length; i++) {
-            const t = thumbnails[i];
-            const score = (t.width || 0) * (t.height || 0);
-            if (score > bestScore) {
-                bestScore = score;
-                best = t;
-            }
-        }
-
-        return best;
-    }
-
-    function applyMemoryLeakFix() {
-        if (!CONFIG.memoryLeakFix) return;
-        if (__memoryLeakFixApplied) return;
-
-        __memoryLeakFixApplied = true;
-
-        try {
-            Object.defineProperty(Element.prototype, 'usePatchedLifecycles', {
-                get() {
-                    const val = ytDOMWM.get(this);
-
-                    if (val === undefined) return true;
-
-                    if (val === 0) return false;
-
-                    if (val && !this.isConnected && !this.classList.contains('style-scope')) {
-                        return false;
-                    }
-
-                    return val;
-                },
-
-                set(nv) {
-                    let control = false;
-                    const nodeName = (this.nodeName || '').toLowerCase();
-
-                    switch (nodeName) {
-                        case 'yt-attributed-string':
-                        case 'yt-image':
-                            control = !(this.classList && this.classList.length > 0);
-                            break;
-
-                        case 'yt-player-seek-continuation':
-                        case 'yt-payments-manager':
-                        case 'yt-visibility-monitor':
-                        case 'yt-live-chat-replay-continuation':
-                        case 'yt-reload-continuation':
-                        case 'yt-timed-continuation':
-                            control = true;
-                            break;
-
-                        case 'yt-img-shadow':
-                            if (nv && CONFIG.optimizeThumbnails) {
-                                const cnt = insp(this);
-                                const thumb = getThumbnail(cnt?.__data?.thumbnail?.thumbnails);
-                                const url0 = thumb?.url;
-
-                                if (url0 && url0.length > 17) {
-                                    control = true;
-
-                                    _PromiseCtor.resolve(0).then(() => {
-                                        const t2 = getThumbnail(cnt?.__data?.thumbnail?.thumbnails);
-                                        const url = t2?.url || url0;
-                                        if (cnt?.$.img) {
-                                            cnt.$.img.src = `${url}`;
-                                        }
-                                    });
-                                }
-                            }
-                            break;
-                    }
-
-                    if (control) {
-                        nv = 0;
-                    }
-
-                    ytDOMWM.set(this, nv);
-                    return true;
-                },
-
-                enumerable: false,
-                configurable: true
-            });
-        } catch (e) {}
+        redirect();
+        document.addEventListener('yt-navigate-start', redirect);
+        onNavigate(redirect);
     }
 
     // ============================================================================
     // NOTIFICATION TITLE CLEANER
     // ============================================================================
-    let __ytTitlePatched = false;
-
     function cleanNotificationTitles() {
-        if (!CONFIG.disableNotifications) {
-            return;
-        }
+        if (!CONFIG.disableNotifications) return;
 
-        if (__ytTitlePatched) {
-            return;
-        }
-        __ytTitlePatched = true;
+        const proto = pageWindow.Document.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'title');
+        if (!desc || !desc.set || !desc.get) return;
 
-        const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'title');
-        if (!desc || !desc.set || !desc.get) {
-            return;
-        }
-
-        Object.defineProperty(Document.prototype, 'title', {
+        Object.defineProperty(proto, 'title', {
             get() {
                 return desc.get.call(this);
             },
             set(newValue) {
-                const cleaned = ('' + newValue)
-                    .replace(/^\(\d+\)\s*/, '');
-                return desc.set.call(this, cleaned);
+                return desc.set.call(this, String(newValue).replace(/^\(\d+\+?\)\s*/, ''));
             },
             configurable: true,
             enumerable: true
@@ -640,99 +434,18 @@
     }
 
     // ============================================================================
-    // TRAILER AUTOPLAY DISABLER
-    // ============================================================================
-    let __trailerAutoplayHooked = false;
-
-    function disableTrailerAutoplay() {
-        if (!CONFIG.disableAutoplay) {
-            return;
-        }
-
-        if (__trailerAutoplayHooked) {
-            return;
-        }
-        __trailerAutoplayHooked = true;
-
-        const handler = (e) => {
-            const video = e.target;
-            if (!(video instanceof HTMLVideoElement)) {
-                return;
-            }
-
-            const channel = document.querySelector('ytd-channel-video-player-renderer');
-            if (channel && channel.contains(video)) {
-                video.autoplay = false;
-                video.pause();
-            }
-        };
-
-        document.addEventListener('play', handler, true);
-    }
-
-    // ============================================================================
-    // PREVENT AUTO-PAUSE WHEN TAB INACTIVE
-    // ============================================================================
-    let __preventAutoPauseHooked = false;
-
-    function preventAutoPause() {
-        if (__preventAutoPauseHooked) {
-            return;
-        }
-        __preventAutoPauseHooked = true;
-
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden) {
-                const video = document.querySelector('video');
-                if (video && video.paused === false) {
-                    video.play()
-                        .catch(() => {});
-                }
-            }
-        });
-    }
-
-    // ============================================================================
     // URL PARAMETER CLEANER
     // ============================================================================
-    let __urlCleanerHooked = false;
-
     function cleanUrlParameters() {
-        if (__urlCleanerHooked) {
-            return;
-        }
-        __urlCleanerHooked = true;
-
-        const events = [
-            'yt-navigate',
-            'yt-navigate-start',
-            'yt-page-type-changed',
-            'yt-player-updated',
-            'yt-page-data-fetched',
-            'yt-navigate-finish'
-        ];
-
         const clean = () => {
-            if (!location.search.includes('pp=')) {
-                return;
+            const search = location.search.replace(/([?&])pp=[^&]*(&|$)/, (match, before, after) => (after ? before : ''));
+            if (search !== location.search) {
+                history.replaceState(history.state, '', location.pathname + search + location.hash);
             }
-
-            const newSearch = location.search.replace(/([?&])pp=[^=&?]+\b(&|)/, (a, p, q) => {
-                return q ? p : '';
-            });
-
-            const newUrl = location.pathname + newSearch + location.hash;
-            history.replaceState(history.state, '', newUrl);
         };
 
-        const handler = () => {
-            clean();
-            Promise.resolve()
-                .then(clean);
-        };
-
-        for (let i = 0; i < events.length; i++) {
-            document.addEventListener(events[i], handler, false);
+        for (const event of ['yt-navigate-start', 'yt-page-data-fetched', 'yt-navigate-finish']) {
+            document.addEventListener(event, clean);
         }
     }
 
@@ -740,341 +453,191 @@
     // PAUSE ON LOAD
     // ============================================================================
     function pauseOnLoad() {
-        if (!CONFIG.pauseOnLoad) return;
+        if (!CONFIG.pauseOnLoad || !IS_TOP_FRAME) return;
 
-        let protectionActive = true;
-        let userInteracted = false;
-        let unregisterObserver = null;
-        let interval = null;
-        let timeout = null;
+        const PROTECTION_MS = 15000;
+        const PLAY_KEYS = new Set([' ', 'k', 'K', 'л', 'Л', 'MediaPlayPause', 'MediaPlay']);
+        let protectedUntil = 0;
+        let videoId = null;
 
-        function disableProtection() {
-            if (!protectionActive) return;
-            protectionActive = false;
-            userInteracted = true;
-            if (unregisterObserver) {
-                unregisterObserver();
-                unregisterObserver = null;
-            }
-            if (interval) {
-                clearInterval(interval);
-                interval = null;
-            }
-            if (timeout) {
-                clearTimeout(timeout);
-                timeout = null;
-            }
-        }
+        const pause = (video) => {
+            if (Date.now() < protectedUntil && !video.paused) video.pause();
+        };
 
-        function pauseIfAutoPlaying() {
-            if (!protectionActive || userInteracted) return false;
-            const video = document.querySelector('video');
-            if (video && !video.paused) {
-                video.pause();
-                return true;
-            }
-            return false;
-        }
+        const arm = () => {
+            const id = isWatchPage() ? new URLSearchParams(location.search).get('v') : null;
+            if (id === videoId) return;
+            videoId = id;
+            protectedUntil = id ? Date.now() + PROTECTION_MS : 0;
 
-        function setupClickListener() {
-            document.addEventListener('click', function onClick(e) {
-                // Ignore synthetic clicks (e.g. the autoplay-disabler's
-                // btn.click() on .ytp-autonav-toggle-button), only real user
-                // clicks should lift the pause protection.
-                if (!e.isTrusted) return;
+            const video = document.querySelector('#movie_player video');
+            if (video) pause(video);
+        };
 
-                const isPlayerClick = e.target.closest('.html5-video-player, .ytp-play-button, video, .ytp-player-content');
-                if (isPlayerClick && protectionActive && !userInteracted) {
-                    userInteracted = true;
-                    disableProtection();
-                }
+        const release = () => {
+            protectedUntil = 0;
+        };
+
+        // Media events do not bubble, but they do go through the capture phase.
+        for (const event of ['play', 'playing']) {
+            document.addEventListener(event, (e) => {
+                if (e.target.closest && e.target.closest('#movie_player')) pause(e.target);
             }, true);
         }
 
-        pauseIfAutoPlaying();
-        setupClickListener();
+        // Only real user input lifts the protection, not synthetic clicks.
+        document.addEventListener('click', (e) => {
+            if (e.isTrusted && e.target.closest && e.target.closest('#movie_player')) release();
+        }, true);
+        document.addEventListener('keydown', (e) => {
+            if (!e.isTrusted || !PLAY_KEYS.has(e.key)) return;
+            if (e.target.closest && e.target.closest('input, textarea, [contenteditable]')) return;
+            release();
+        }, true);
 
-        unregisterObserver = registerDomObserver(() => {
-            pauseIfAutoPlaying();
-        });
-
-        interval = setInterval(function() {
-            if (!protectionActive || userInteracted) {
-                clearInterval(interval);
-                interval = null;
-                return;
-            }
-            pauseIfAutoPlaying();
-        }, 300);
-
-        timeout = setTimeout(function() {
-            if (protectionActive && !userInteracted) {
-                disableProtection();
-            }
-        }, 15000);
+        arm();
+        onNavigate(arm);
     }
 
     // ============================================================================
-    // TIMER OPTIMIZER
+    // AUTOPLAY DISABLER
     // ============================================================================
-    let __timersPatched = false;
+    function disableAutoplay() {
+        if (!CONFIG.disableAutoplay || !IS_TOP_FRAME) return;
 
-    function optimizeTimers() {
-        if (!CONFIG.throttleTimers) return;
-        if (__timersPatched) return;
-        __timersPatched = true;
+        const CHECK_INTERVAL_MS = 500;
+        const CHECK_COUNT = 20;
+        let timer = 0;
 
-        const originalSetTimeout = window.setTimeout;
-        const originalSetInterval = window.setInterval;
+        const stop = () => {
+            clearInterval(timer);
+            timer = 0;
+        };
 
-        function wrapTimer(originalFn, minDelay, hardMinDelay) {
-            return function (callback, delay, ...args) {
-                if (typeof callback !== 'function' || typeof delay !== 'number' || delay < minDelay) {
-                    return originalFn(callback, delay, ...args);
-                }
+        // The player restores its toggle some time after navigation, so check
+        // it for a few seconds instead of watching every DOM mutation.
+        const start = () => {
+            stop();
+            if (!isWatchPage()) return;
 
-                const finalDelay = delay < hardMinDelay ? hardMinDelay : delay;
-                return originalFn(callback, finalDelay, ...args);
-            };
-        }
+            let checksLeft = CHECK_COUNT;
+            timer = setInterval(() => {
+                const toggle = document.querySelector('#movie_player .ytp-autonav-toggle-button');
+                // A slow page must not use up the checks before the player is there.
+                if (!toggle) return;
+                if (toggle.getAttribute('aria-checked') === 'true') toggle.click();
+                if (--checksLeft <= 0) stop();
+            }, CHECK_INTERVAL_MS);
+        };
 
-        window.setInterval = wrapTimer(originalSetInterval, 1000, 2000);
-        window.setTimeout = wrapTimer(originalSetTimeout, 200, 1000);
+        // Respect the user turning autoplay back on for the current video.
+        document.addEventListener('click', (e) => {
+            if (e.isTrusted && e.target.closest && e.target.closest('.ytp-autonav-toggle')) stop();
+        }, true);
 
-        try {
-            window.setTimeout.toString = originalSetTimeout.toString.bind(originalSetTimeout);
-            window.setInterval.toString = originalSetInterval.toString.bind(originalSetInterval);
-        } catch (e) {}
+        // Channel trailers
+        document.addEventListener('play', (e) => {
+            if (e.target.closest && e.target.closest('ytd-channel-video-player-renderer')) {
+                e.target.autoplay = false;
+                e.target.pause();
+            }
+        }, true);
+
+        onDomReady(start);
+        onNavigate(start);
     }
 
     // ============================================================================
     // VIDEO QUALITY LIMITER
     // ============================================================================
-    let __qualityLimiterInitialized = false;
-
-    function setupQualityLimiter() {
+    // Setting a quality range makes the player pin the top of that range and
+    // leave Auto. So Auto keeps working while it stays within the limits, and
+    // the player is corrected only when it goes outside of them.
+    function limitVideoQuality() {
         if (!CONFIG.limitVideoQuality) return;
-        if (__qualityLimiterInitialized) return;
-        __qualityLimiterInitialized = true;
 
-        const qualityMap = {
-            '144p': 'tiny',
-            '240p': 'small',
-            '360p': 'medium',
-            '480p': 'large',
-            '720p': 'hd720',
-            '1080p': 'hd1080',
-            '1440p': 'hd1440',
-            '2160p': 'hd2160',
-            '4320p': 'hd4320'
-        };
+        const LEVELS = ['tiny', 'small', 'medium', 'large', 'hd720', 'hd1080', 'hd1440', 'hd2160', 'highres'];
+        const HEIGHTS = QUALITY_ORDER.map(q => parseInt(q, 10));
+        const minIndex = QUALITY_ORDER.indexOf(CONFIG.minQuality);
+        const maxIndex = QUALITY_ORDER.indexOf(CONFIG.maxQuality);
+        const inRange = (index) => index >= minIndex && index <= maxIndex;
 
-        const targetMinStr = CONFIG.minQuality;
-        const targetMaxStr = CONFIG.maxQuality;
-        const targetMin = qualityMap[targetMinStr];
-        const targetMax = qualityMap[targetMaxStr];
-        if (!targetMin || !targetMax) return;
+        let player = null;
 
-        const qualityOrder = ['144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p', '4320p'];
-        const minIndex = qualityOrder.indexOf(targetMinStr);
-        const maxIndex = qualityOrder.indexOf(targetMaxStr);
+        // The level that fits the player's size, limited to the chosen range.
+        function pickLevel() {
+            const available = player.getAvailableQualityLevels()
+                .map(level => LEVELS.indexOf(level))
+                .filter(index => index !== -1)
+                .sort((a, b) => a - b);
+            if (!available.length) return -1;
 
-        function tryApplyRange() {
-            const player = document.getElementById('movie_player') ||
-                           document.querySelector('.html5-video-player');
-            if (!player) return;
+            const allowed = available.filter(inRange);
+            if (!allowed.length) {
+                return available[0] > maxIndex ? available[0] : available[available.length - 1];
+            }
+
+            const height = player.clientHeight * (window.devicePixelRatio || 1);
+            const fitting = allowed.find(index => HEIGHTS[index] >= height);
+            return fitting === undefined ? allowed[allowed.length - 1] : fitting;
+        }
+
+        function enforce() {
             try {
-                if (typeof player.setPlaybackQualityRange === 'function') {
-                    player.setPlaybackQualityRange(targetMin, targetMax);
-                } else if (typeof player.setPlaybackQuality === 'function') {
-                    player.setPlaybackQuality(targetMax); // fallback
+                const current = LEVELS.indexOf(player.getPlaybackQuality());
+                if (current === -1 || inRange(current)) return;
+
+                const target = pickLevel();
+                if (target !== -1 && target !== current) {
+                    player.setPlaybackQualityRange(LEVELS[target], LEVELS[target]);
                 }
             } catch (e) {}
         }
 
-        function blockOutOfRangeMenuItems() {
-            const menu = document.querySelector('.ytp-quality-menu .ytp-panel-menu');
-            if (!menu) return;
-
-            const items = menu.querySelectorAll('.ytp-menuitem');
-            items.forEach(item => {
-                const labelElement = item.querySelector('.ytp-menuitem-label');
-                if (!labelElement) return;
-                const label = labelElement.textContent;
-                const match = label.match(/(\d+p)/);
+        function markMenuItems(settingsMenu) {
+            settingsMenu.querySelectorAll('.ytp-quality-menu .ytp-menuitem').forEach(item => {
+                const match = /(\d+)p/.exec(item.textContent);
                 if (!match) return;
-                const q = match[1];
-                const idx = qualityOrder.indexOf(q);
-                if (idx === -1) return;
+                const index = HEIGHTS.indexOf(parseInt(match[1], 10));
+                if (index === -1) return;
 
-                if (idx < minIndex || idx > maxIndex) {
-                    item.style.pointerEvents = 'none';
-                    item.style.opacity = '0.4';
-                    item.setAttribute('disabled', 'disabled');
-                } else {
-                    item.style.pointerEvents = 'auto';
-                    item.style.opacity = '1';
-                    item.removeAttribute('disabled');
-                }
+                const allowed = inRange(index);
+                item.style.pointerEvents = allowed ? '' : 'none';
+                item.style.opacity = allowed ? '' : '0.4';
             });
         }
 
-        tryApplyRange();
+        function attach() {
+            const found = document.getElementById('movie_player');
+            if (!found || typeof found.getPlaybackQuality !== 'function') return false;
 
-        registerDomObserver(() => {
-            blockOutOfRangeMenuItems();
-        });
+            if (found !== player) {
+                player = found;
+                player.addEventListener('onPlaybackQualityChange', enforce);
+                player.addEventListener('onStateChange', enforce);
 
-        document.addEventListener('yt-navigate-finish', () => {
-            setTimeout(() => {
-                tryApplyRange();
-                blockOutOfRangeMenuItems();
-            }, 1000);
-        });
-
-        document.addEventListener('yt-page-data-fetched', () => {
-            setTimeout(blockOutOfRangeMenuItems, 500);
-        });
-    }
-
-    // ============================================================================
-    // PLAYER OPTIMIZER
-    // ============================================================================
-    function optimizePlayer() {
-
-        // ------------------------------------------------------------------------
-        // Disable autoplay
-        // ------------------------------------------------------------------------
-        let __autoplayDisablerInitialized = false;
-
-        function setupAutoplayDisabler() {
-            if (!CONFIG.disableAutoplay) return;
-            if (__autoplayDisablerInitialized) return;
-            __autoplayDisablerInitialized = true;
-
-            let checkScheduled = false;
-
-            function disableAutoplayIfNeeded() {
-                const btn = document.querySelector('.ytp-autonav-toggle-button');
-                if (!btn) return;
-
-                if (btn.getAttribute('aria-checked') === 'true') {
-                    btn.click();
+                const settingsMenu = player.querySelector('.ytp-settings-menu');
+                if (settingsMenu) {
+                    new MutationObserver(() => markMenuItems(settingsMenu))
+                        .observe(settingsMenu, { childList: true, subtree: true });
                 }
             }
-
-            // Run the actual check (and click) on a macrotask, never directly
-            // from the MutationObserver callback. Clicking the toggle can
-            // itself trigger DOM/attribute mutations matching this observer,
-            // and calling it synchronously can chain mutation -> click ->
-            // mutation -> click as microtasks, freezing the page.
-            function scheduleCheck() {
-                if (checkScheduled) return;
-                checkScheduled = true;
-                setTimeout(() => {
-                    checkScheduled = false;
-                    disableAutoplayIfNeeded();
-                }, 50);
-            }
-
-            scheduleCheck();
-
-            registerDomObserver((mutations) => {
-                for (const mutation of mutations) {
-                    if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-                        scheduleCheck();
-                        break;
-                    }
-                    if (mutation.type === 'attributes' && mutation.attributeName === 'aria-checked') {
-                        if (mutation.target.classList.contains('ytp-autonav-toggle-button')) {
-                            scheduleCheck();
-                            break;
-                        }
-                    }
-                }
-            });
-
-            document.addEventListener('yt-navigate-finish', () => {
-                setTimeout(disableAutoplayIfNeeded, 300);
-            });
+            enforce();
+            return true;
         }
 
-        // ------------------------------------------------------------------------
-        // Video quality limiter
-        // ------------------------------------------------------------------------
-        if (CONFIG.limitVideoQuality) {
-            setupQualityLimiter();
+        let timer = 0;
+        function waitForPlayer() {
+            clearInterval(timer);
+            if (attach()) return;
+            let attemptsLeft = 60;
+            timer = setInterval(() => {
+                if (attach() || --attemptsLeft <= 0) clearInterval(timer);
+            }, 250);
         }
 
-        setupAutoplayDisabler();
-    }
-
-    // ============================================================================
-    // LAZY LOADING
-    // ============================================================================
-    function optimizeLazyLoading() {
-        if (!CONFIG.lazyLoadImages) return;
-
-        if (window.__ytOptimizerLazyInit) return;
-        window.__ytOptimizerLazyInit = true;
-
-        const io = new IntersectionObserver((entries) => {
-            for (let i = 0; i < entries.length; i++) {
-                const entry = entries[i];
-                if (!entry.isIntersecting) continue;
-
-                const img = entry.target;
-                const src = img.getAttribute('data-src');
-                if (src) {
-                    img.src = src;
-                    img.removeAttribute('data-src');
-                }
-                io.unobserve(img);
-            }
-        }, {
-            rootMargin: '200px',
-            threshold: 0.01
-        });
-
-        function observeImage(img) {
-            if (!img || img.__ytOptimizerObserved) return;
-            if (!img.hasAttribute('data-src')) return;
-
-            img.__ytOptimizerObserved = true;
-            io.observe(img);
-        }
-
-        const initial = document.querySelectorAll('img[data-src]');
-        for (let i = 0; i < initial.length; i++) {
-            observeImage(initial[i]);
-        }
-
-        const mo = new MutationObserver((mutations) => {
-            for (let i = 0; i < mutations.length; i++) {
-                const m = mutations[i];
-                if (m.type !== 'childList' || m.addedNodes.length === 0) continue;
-
-                for (let j = 0; j < m.addedNodes.length; j++) {
-                    const node = m.addedNodes[j];
-                    if (node.nodeType !== 1) continue;
-
-                    if (node.tagName === 'IMG') {
-                        observeImage(node);
-                    } else {
-                        const imgs = node.querySelectorAll && node.querySelectorAll('img[data-src]');
-                        if (imgs && imgs.length) {
-                            for (let k = 0; k < imgs.length; k++) {
-                                observeImage(imgs[k]);
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        if (document.body) {
-            mo.observe(document.body, { childList: true, subtree: true });
-        }
+        onDomReady(waitForPlayer);
+        onNavigate(waitForPlayer);
     }
 
     // ============================================================================
@@ -1103,9 +666,9 @@
     ];
 
     const CATEGORY_SETTINGS = {
-        performance: ['disableAnimations', 'throttleTimers', 'lazyLoadImages', 'memoryLeakFix', 'optimizeThumbnails', 'blockNonH264', 'limitFps30'],
+        performance: ['disableAnimations', 'blockNonH264', 'limitFps30'],
         appearance: ['simplifyUI', 'disableBlurEffects', 'disableShadows', 'disableNotifications'],
-        blocking: ['removeAds', 'removeShorts', 'removeComments', 'removeTrending', 'removeLiveChat', 'removePromo'],
+        blocking: ['removeAds', 'removeShorts', 'redirectShorts', 'removeComments', 'removeLiveChat', 'removePromo'],
         player: ['disableAutoplay', 'pauseOnLoad', 'limitVideoQuality', 'maxQuality', 'minQuality', 'disablePlayerGradients', 'disablePlayerWatermarkAndAnnotations', 'removeInfoAndPlayerCards', 'removeEndScreen'],
         settings: ['showSettingsButton', 'accentColor']
     };
@@ -1118,28 +681,24 @@
 
     const SETTINGS_I18N = {
         disableAnimations: { en: { label: 'Disable animations', description: 'Removes all CSS animations and transitions' }, ru: { label: 'Отключить анимации', description: 'Убирает все CSS-анимации и переходы' } },
-        throttleTimers: { en: { label: 'Optimize timers', description: 'Slows down background JavaScript timers' }, ru: { label: 'Оптимизировать таймеры', description: 'Замедляет фоновые таймеры JavaScript' } },
-        lazyLoadImages: { en: { label: 'Lazy load images', description: 'Optimizes image loading performance' }, ru: { label: 'Ленивая загрузка изображений', description: 'Оптимизирует загрузку картинок' } },
-        memoryLeakFix: { en: { label: 'Memory leak fix', description: 'Fixes YouTube memory leaks' }, ru: { label: 'Исправление утечек памяти', description: 'Устраняет утечки памяти на YouTube' } },
-        optimizeThumbnails: { en: { label: 'Optimize thumbnails', description: 'Improves thumbnail loading' }, ru: { label: 'Оптимизация миниатюр', description: 'Улучшает загрузку превью' } },
-        blockNonH264: { en: { label: 'Block VP8/VP9/AV1 codecs', description: 'Force H.264 (reduces CPU load)' }, ru: { label: 'Блокировать кодеки VP8/VP9/AV1', description: 'Принудительно H.264 (снижает нагрузку на процессор)' } },
-        limitFps30: { en: { label: 'Limit video to 30 FPS', description: 'Prevents high frame rate streams (reduces CPU load)' }, ru: { label: 'Ограничить видео до 30 FPS', description: 'Запрещает потоки с высокой частотой кадров (снижает нагрузку на процессор)' } },
+        blockNonH264: { en: { label: 'Block VP8/VP9/AV1 codecs', description: 'Force H.264 (reduces CPU load). Quality will be limited to 1080p' }, ru: { label: 'Блокировать кодеки VP8/VP9/AV1', description: 'Принудительно H.264 (снижает нагрузку на процессор). Качество будет не выше 1080p' } },
+        limitFps30: { en: { label: 'Limit video to 30 FPS', description: 'Blocks high frame rate streams (reduces CPU load). 60 FPS videos may lose their highest qualities' }, ru: { label: 'Ограничить видео до 30 FPS', description: 'Запрещает потоки с высокой частотой кадров (снижает нагрузку на процессор). У видео 60 FPS могут пропасть высокие качества' } },
 
         simplifyUI: { en: { label: 'Simplify interface', description: 'Minimalist YouTube experience' }, ru: { label: 'Упростить интерфейс', description: 'Минималистичный YouTube' } },
         disableBlurEffects: { en: { label: 'Disable blur effects', description: 'Removes background blur' }, ru: { label: 'Отключить эффекты размытия', description: 'Убирает фоновое размытие' } },
         disableShadows: { en: { label: 'Disable shadows', description: 'Removes shadow effects' }, ru: { label: 'Отключить тени', description: 'Убирает эффекты теней' } },
         disableNotifications: { en: { label: 'Disable notifications', description: 'Hides notification badges' }, ru: { label: 'Отключить уведомления', description: 'Скрывает значки уведомлений' } },
 
-        removeAds: { en: { label: 'Remove ads', description: 'Blocks advertisements' }, ru: { label: 'Убрать рекламу', description: 'Блокирует рекламные блоки' } },
-        removeShorts: { en: { label: 'Remove Shorts', description: 'Hides YouTube Shorts completely' }, ru: { label: 'Убрать Shorts', description: 'Полностью скрывает YouTube Shorts' } },
+        removeAds: { en: { label: 'Hide ad blocks', description: 'Hides ad banners on pages. Does not block ads inside videos: use uBlock Origin for that' }, ru: { label: 'Скрыть рекламные блоки', description: 'Скрывает рекламные баннеры на страницах. Рекламу внутри видео не блокирует, для неё нужен uBlock Origin' } },
+        removeShorts: { en: { label: 'Remove Shorts', description: 'Hides Shorts in feeds, search and the sidebar' }, ru: { label: 'Убрать Shorts', description: 'Скрывает Shorts в лентах, поиске и боковом меню' } },
+        redirectShorts: { en: { label: 'Open Shorts in the regular player', description: 'Shorts links open as normal videos' }, ru: { label: 'Открывать Shorts в обычном плеере', description: 'Ссылки на Shorts открываются как обычные видео' } },
         removeComments: { en: { label: 'Remove comments', description: 'Hides comment sections' }, ru: { label: 'Убрать комментарии', description: 'Скрывает раздел комментариев' } },
-        removeTrending: { en: { label: 'Remove trending', description: 'Hides trending section' }, ru: { label: 'Убрать тренды', description: 'Скрывает раздел "В тренде"' } },
-        removeLiveChat: { en: { label: 'Remove live chat', description: 'Hides live chat on streams' }, ru: { label: 'Убрать прямой эфир', description: 'Скрывает чат на стримах' } },
-        removePromo: { en: { label: 'Remove promotions', description: 'Hides youtube promotions' }, ru: { label: 'Убрать промо', description: 'Скрывает промо-блоки YouTube' } },
+        removeLiveChat: { en: { label: 'Remove live chat', description: 'Hides live chat on streams' }, ru: { label: 'Убрать чат трансляций', description: 'Скрывает чат на стримах' } },
+        removePromo: { en: { label: 'Remove promotions', description: 'Hides Premium, YouTube Music, Kids and other promo links' }, ru: { label: 'Убрать промо', description: 'Скрывает ссылки на Premium, YouTube Music, YouTube Детям и другие промо-блоки' } },
 
-        disableAutoplay: { en: { label: 'Disable autoplay', description: 'Prevents automatic video playback' }, ru: { label: 'Отключить автовоспроизведение', description: 'Предотвращает автоматическое воспроизведение следующего видео' } },
-        pauseOnLoad: { en: { label: 'Pause video on page load', description: 'Automatically pauses video when you open a video page (until first click on player)' }, ru: { label: 'Пауза при загрузке видео', description: 'Автоматически ставит видео на паузу при открытии страницы (до первого клика по плееру)' } },
-        limitVideoQuality: { en: { label: 'Limit video quality', description: 'Sets maximum and minimum video quality' }, ru: { label: 'Ограничить качество видео', description: 'Устанавливает максимальное и минимальное качество видео' } },
+        disableAutoplay: { en: { label: 'Disable autoplay', description: 'Prevents the next video from starting automatically' }, ru: { label: 'Отключить автовоспроизведение', description: 'Предотвращает автоматическое воспроизведение следующего видео' } },
+        pauseOnLoad: { en: { label: 'Pause video on page load', description: 'Pauses the video when you open its page, until you click the player or press Space or K' }, ru: { label: 'Пауза при загрузке видео', description: 'Ставит видео на паузу при открытии страницы, пока вы не нажмёте на плеер, пробел или K' } },
+        limitVideoQuality: { en: { label: 'Limit video quality', description: 'Keeps Auto quality within the chosen range' }, ru: { label: 'Ограничить качество видео', description: 'Удерживает автоматическое качество в выбранном диапазоне' } },
         maxQuality: { en: { label: 'Maximum quality' }, ru: { label: 'Максимальное качество' } },
         minQuality: { en: { label: 'Minimum quality' }, ru: { label: 'Минимальное качество' } },
         disablePlayerGradients: { en: { label: 'Disable player gradients', description: 'Removes top/bottom gradients' }, ru: { label: 'Отключить градиенты плеера', description: 'Убирает верхние/нижние градиенты' } },
@@ -1221,7 +780,7 @@
                             key,
                             label: i18n.label,
                             options: optionsByType[select.options],
-                            disabled: select.disabledWhen ? !CONFIG[select.disabledWhen] : false
+                            disabled: select.disabledWhen ? !(this.workingConfig || CONFIG)[select.disabledWhen] : false
                         };
                     }
 
@@ -1913,7 +1472,7 @@
                     });
                 }
 
-                container.innerHTML = '';
+                container.replaceChildren();
                 container.appendChild(fragment);
             } else {
                 const categories = this.getCategories();
@@ -1936,7 +1495,7 @@
                     });
                 }
 
-                container.innerHTML = '';
+                container.replaceChildren();
                 container.appendChild(fragment);
             }
 
@@ -2185,6 +1744,18 @@
                     return;
                 }
 
+                if (e.target.closest('#yt-optimizer-export')) {
+                    e.preventDefault();
+                    this.exportSettings();
+                    return;
+                }
+
+                if (e.target.closest('#yt-optimizer-import')) {
+                    e.preventDefault();
+                    this.chooseImportFile();
+                    return;
+                }
+
                 if (e.target.closest('.ytoo-close-btn')) {
                     e.preventDefault();
                     this.closeWithCheck();
@@ -2212,6 +1783,17 @@
 
             this.currentLanguage = this.currentLanguage === 'ru' ? 'en' : 'ru';
             this.workingConfig.language = this.currentLanguage;
+            this.initialConfig.language = this.currentLanguage;
+
+            // Language applies immediately and must not depend on "Apply".
+            CONFIG.language = this.currentLanguage;
+            saveConfig(CONFIG);
+
+            if (this.settingsButton) {
+                const buttonText = this.currentLanguage === 'ru' ? 'Открыть настройки OYO' : 'Open OYO Settings';
+                this.settingsButton.setAttribute('aria-label', buttonText);
+                this.settingsButton.querySelector('.tooltip').textContent = buttonText;
+            }
 
             const categories = this.getCategories();
             const categoryNames = Object.keys(categories);
@@ -2219,7 +1801,7 @@
 
             const tabsHeader = this.modal.querySelector('.ytoo-tabs-header');
             if (tabsHeader) {
-                tabsHeader.innerHTML = '';
+                tabsHeader.replaceChildren();
 
                 categoryNames.forEach((cat, index) => {
                     const btn = document.createElement('button');
@@ -2263,15 +1845,19 @@
 
             const versionEl = this.modal.querySelector('.ytoo-version');
             if (versionEl) {
-                versionEl.textContent = this.currentLanguage === 'ru' ? 'Версия 3.1.1 (RU/EN)' : 'Version 3.1.1 (RU/EN)';
+                versionEl.textContent = `${this.currentLanguage === 'ru' ? 'Версия' : 'Version'} ${VERSION}`;
             }
+
+            const searchInput = this.modal.querySelector('.ytoo-search-box input');
+            if (searchInput) searchInput.placeholder = this.currentLanguage === 'ru' ? 'Поиск...' : 'Search...';
+
+            this.modal.querySelector('#yt-optimizer-export').textContent = this.currentLanguage === 'ru' ? 'Экспорт' : 'Export';
+            this.modal.querySelector('#yt-optimizer-import').textContent = this.currentLanguage === 'ru' ? 'Импорт' : 'Import';
 
             const applyBtn = this.modal.querySelector('#yt-optimizer-apply');
             const resetBtn = this.modal.querySelector('#yt-optimizer-reset');
             if (applyBtn) {
-                applyBtn.innerHTML = this.currentLanguage === 'ru'
-                    ? '<span>✓</span><span>Применить и перезагрузить</span>'
-                    : '<span>✓</span><span>Apply and Reload</span>';
+                this.setApplyLabel(applyBtn, 'Применить', 'Apply');
             }
             if (resetBtn) {
                 resetBtn.textContent = this.currentLanguage === 'ru' ? 'Сбросить' : 'Reset';
@@ -2379,7 +1965,7 @@
                 const maxVal = key === 'maxQuality' ? select.value : this.workingConfig.maxQuality;
                 const minVal = key === 'minQuality' ? select.value : this.workingConfig.minQuality;
 
-                const qualityOrder = ['144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p', '4320p'];
+                const qualityOrder = QUALITY_ORDER;
                 const maxIndex = qualityOrder.indexOf(maxVal);
                 const minIndex = qualityOrder.indexOf(minVal);
 
@@ -2433,6 +2019,65 @@
             }
         }
 
+        setApplyLabel(button, ru, en) {
+            const mark = document.createElement('span');
+            mark.textContent = '✓';
+            const text = document.createElement('span');
+            text.textContent = this.currentLanguage === 'ru' ? ru : en;
+            button.replaceChildren(mark, text);
+        }
+
+        // Exports what the window currently shows, including unsaved changes.
+        // Language is personal, so it is neither exported nor imported.
+        exportSettings() {
+            const { language, ...settings } = this.workingConfig;
+            const json = JSON.stringify({ app: 'OYO', version: VERSION, settings }, null, 2);
+            const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'oyo-settings.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        }
+
+        chooseImportFile() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json,application/json';
+            input.addEventListener('change', async () => {
+                const file = input.files && input.files[0];
+                if (file) this.importSettings(await file.text());
+            });
+            input.click();
+        }
+
+        // Imported settings land in the window as unsaved changes: the user
+        // sees what is about to change and confirms it with "Apply".
+        importSettings(text) {
+            if (!this.modal) return false;
+            const ru = this.currentLanguage === 'ru';
+
+            let settings = null;
+            try {
+                const data = JSON.parse(text);
+                if (data && data.app === 'OYO') settings = data.settings;
+            } catch (e) {}
+
+            if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+                this.showNotification(ru ? 'Это не файл настроек OYO' : 'Not an OYO settings file', 'error');
+                return false;
+            }
+
+            this.workingConfig = sanitizeConfig(
+                { ...settings, language: this.currentLanguage },
+                { ...DEFAULT_CONFIG, language: this.currentLanguage }
+            );
+            this.updateCSSVariables(this.workingConfig.accentColor);
+            this.updateTabContent(this.modal.querySelector('.ytoo-tab-content'), this.activeTab);
+            this.showNotification(ru ? 'Настройки загружены. Нажмите «Применить»' : 'Settings loaded. Press "Apply"');
+            return true;
+        }
+
         handleResetClick() {
             const currentAccent = this.workingConfig.accentColor;
             const confirmMsg = this.currentLanguage === 'ru'
@@ -2449,7 +2094,7 @@
         }
 
         animateApplyButton(button) {
-            const originalContent = button.innerHTML;
+            const originalContent = [...button.childNodes];
             const originalBackground = button.style.background;
 
             const gradientStart = getComputedStyle(document.documentElement).getPropertyValue('--ytoo-gradient-start').trim() || '#007BA7';
@@ -2458,23 +2103,19 @@
             button.disabled = true;
             button.style.transform = 'scale(0.95)';
             button.style.background = `linear-gradient(135deg, ${gradientStart}, ${gradientEnd})`;
-            button.innerHTML = this.currentLanguage === 'ru'
-                ? '<span>✓</span><span>Сохраняем...</span>'
-                : '<span>✓</span><span>Saving...</span>';
+            this.setApplyLabel(button, 'Сохраняем...', 'Saving...');
 
             setTimeout(() => {
                 button.style.transform = 'scale(1)';
                 button.style.background = `linear-gradient(135deg, ${gradientStart}, ${gradientEnd})`;
-                button.innerHTML = this.currentLanguage === 'ru'
-                    ? '<span>✓</span><span>Сохранено!</span>'
-                    : '<span>✓</span><span>Saved!</span>';
+                this.setApplyLabel(button, 'Сохранено!', 'Saved!');
 
                 setTimeout(() => {
                     if (button && button.parentNode) {
                         button.disabled = false;
                         button.style.transform = 'translateY(0)';
                         button.style.background = originalBackground;
-                        button.innerHTML = originalContent;
+                        button.replaceChildren(...originalContent);
                     }
                 }, 1000);
             }, 300);
@@ -2507,7 +2148,6 @@
 
         initialize() {
             this.injectStyles();
-            CONFIG = loadConfig();
             this.updateCSSVariables(CONFIG.accentColor);
 
             if (CONFIG.showSettingsButton) {
@@ -2570,7 +2210,13 @@
             this.settingsButton.id = 'yt-optimizer-settings-btn';
             this.settingsButton.className = 'ytoo-settings-button';
             const tooltipText = this.currentLanguage === 'ru' ? 'Открыть настройки OYO' : 'Open OYO Settings';
-            this.settingsButton.innerHTML = `<span class="ytoo-settings-icon">⚡</span><span class="tooltip">${tooltipText}</span>`;
+            const icon = document.createElement('span');
+            icon.className = 'ytoo-settings-icon';
+            icon.textContent = '⚡';
+            const tooltip = document.createElement('span');
+            tooltip.className = 'tooltip';
+            tooltip.textContent = tooltipText;
+            this.settingsButton.append(icon, tooltip);
             this.settingsButton.setAttribute('aria-label', tooltipText);
             this.settingsButton.setAttribute('type', 'button');
 
@@ -2664,7 +2310,7 @@
 
             const version = document.createElement('p');
             version.className = 'ytoo-version';
-            version.textContent = this.currentLanguage === 'ru' ? 'Версия 3.1.1 (RU/EN)' : 'Version 3.1.1 (RU/EN)';
+            version.textContent = `${this.currentLanguage === 'ru' ? 'Версия' : 'Version'} ${VERSION}`;
 
             titleContainer.appendChild(title);
             titleContainer.appendChild(version);
@@ -2678,7 +2324,7 @@
 
             const closeBtn = document.createElement('button');
             closeBtn.className = 'ytoo-close-btn';
-            closeBtn.innerHTML = '&times;';
+            closeBtn.textContent = '×';
             closeBtn.title = this.currentLanguage === 'ru' ? 'Закрыть' : 'Close';
 
             headerButtons.appendChild(langSwitch);
@@ -2698,9 +2344,7 @@
             applyBtn.id = 'yt-optimizer-apply';
             applyBtn.className = 'ytoo-apply-btn';
             applyBtn.setAttribute('type', 'button');
-            applyBtn.innerHTML = this.currentLanguage === 'ru'
-                ? '<span>✓</span><span>Применить и перезагрузить</span>'
-                : '<span>✓</span><span>Apply and Reload</span>';
+            this.setApplyLabel(applyBtn, 'Применить', 'Apply');
 
             const resetBtn = document.createElement('button');
             resetBtn.id = 'yt-optimizer-reset';
@@ -2708,8 +2352,19 @@
             resetBtn.setAttribute('type', 'button');
             resetBtn.textContent = this.currentLanguage === 'ru' ? 'Сбросить' : 'Reset';
 
-            actionsDiv.appendChild(applyBtn);
-            actionsDiv.appendChild(resetBtn);
+            const exportBtn = document.createElement('button');
+            exportBtn.id = 'yt-optimizer-export';
+            exportBtn.className = 'ytoo-reset-btn';
+            exportBtn.setAttribute('type', 'button');
+            exportBtn.textContent = this.currentLanguage === 'ru' ? 'Экспорт' : 'Export';
+
+            const importBtn = document.createElement('button');
+            importBtn.id = 'yt-optimizer-import';
+            importBtn.className = 'ytoo-reset-btn';
+            importBtn.setAttribute('type', 'button');
+            importBtn.textContent = this.currentLanguage === 'ru' ? 'Импорт' : 'Import';
+
+            actionsDiv.append(applyBtn, exportBtn, importBtn, resetBtn);
 
             return actionsDiv;
         }
@@ -2827,93 +2482,30 @@
     // ============================================================================
     // INITIALIZATION
     // ============================================================================
-    function initialize() {
-        const cleanupFunctions = [];
-
-        const settingsUI = new SettingsUI();
-        window.ytOptimizerUI = settingsUI;
-
-        const optimizations = [
-            { fn: applyMemoryLeakFix, name: 'Memory Leak Fix' },
-            { fn: injectAdvancedCSS, name: 'Advanced CSS Injection' },
-            { fn: disableAnimations, name: 'Animation Disabler' },
-            { fn: optimizeTimers, name: 'Timer Optimizer' },
-            { fn: optimizePlayer, name: 'Player Optimizer' },
-            { fn: optimizeLazyLoading, name: 'Lazy Load Optimization' },
-            { fn: cleanNotificationTitles, name: 'Notification Cleaner' },
-            { fn: disableTrailerAutoplay, name: 'Trailer Autoplay Disabler' },
-            { fn: preventAutoPause, name: 'Auto-pause Prevention' },
-            { fn: cleanUrlParameters, name: 'URL Parameter Cleaner' },
-            { fn: pauseOnLoad, name: 'Pause on Load' }
-        ];
-
-        function runOptimizations() {
-            for (let i = 0; i < optimizations.length; i++) {
-                const { fn, name } = optimizations[i];
-                try {
-                    const cleanup = fn();
-                    if (typeof cleanup === 'function') {
-                        cleanupFunctions.push(cleanup);
-                    }
-                } catch (error) {}
-            }
+    function runFeature(feature) {
+        try {
+            feature();
+        } catch (e) {
+            console.warn(`[OYO] ${feature.name} failed:`, e);
         }
-
-        function cleanupAll() {
-            for (let i = 0; i < cleanupFunctions.length; i++) {
-                try {
-                    cleanupFunctions[i]();
-                } catch (e) {}
-            }
-            cleanupFunctions.length = 0;
-        }
-        runOptimizations();
-
-        let lastUrl = location.href;
-        let spaTimer = 0;
-
-        function handleSPANavigation() {
-            if (location.href === lastUrl) return;
-
-            if (spaTimer) {
-                clearTimeout(spaTimer);
-            }
-
-            spaTimer = setTimeout(() => {
-                const currentUrl = location.href;
-                if (currentUrl === lastUrl) return;
-
-                lastUrl = currentUrl;
-
-                cleanupAll();
-
-                runOptimizations();
-            }, 200);
-        }
-
-        document.addEventListener('yt-navigate-finish', handleSPANavigation);
-        document.addEventListener('yt-page-data-fetched', handleSPANavigation);
-
-        function globalCleanup() {
-            cleanupAll();
-
-            window.ytOptimizerUI = null;
-        }
-
-        window.addEventListener('beforeunload', globalCleanup, { once: true });
-        window.addEventListener('pagehide', globalCleanup, { once: true });
     }
 
-    function start() {
-        initialize();
-    }
+    // Must run before YouTube's own scripts and before the first paint.
+    [
+        redirectShorts,
+        applyCodecRestrictions,
+        injectAdvancedCSS,
+        disableAnimations,
+        cleanNotificationTitles,
+        cleanUrlParameters,
+        pauseOnLoad,
+        disableAutoplay,
+        limitVideoQuality
+    ].forEach(runFeature);
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-            setTimeout(start, 50);
-        }, { once: true });
-    } else {
-        setTimeout(start, 50);
+    if (IS_TOP_FRAME) {
+        onDomReady(() => runFeature(function settingsUI() {
+            new SettingsUI();
+        }));
     }
-
 })();
